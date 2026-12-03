@@ -1,0 +1,11 @@
+{
+  "_hinweis": "Kopieren nach billing.json und ausfüllen. Land 36 = Deutschland, 3 = Slowenien. shipping_id 9 = Post, 6 = Abholung.",
+  "country_id": "36",
+  "first_name": "VORNAME",
+  "last_name": "NACHNAME",
+  "address": "STRASSE NR",
+  "zipcode": "PLZ",
+  "city": "ORT",
+  "shipping": "dostavna_sluzba",
+  "shipping_id": "9"
+}

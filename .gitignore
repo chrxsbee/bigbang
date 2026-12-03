@@ -1,0 +1,14 @@
+# Zugangsdaten & persönliche Daten – NIE ins Repo
+.env
+billing.json
+# Browser-Profile (enthalten Login-Cookies)
+cart-profile/
+browser-profile*/
+# Laufzeit-Dateien
+.venv/
+__pycache__/
+state.json
+discovered.json
+monitor.log
+quick.txt
+cart-debug/

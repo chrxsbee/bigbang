@@ -1,0 +1,28 @@
+[
+  {
+    "name": "PS5 Digital E-Chassis 825GB – Big Bang",
+    "url": "https://www.bigbang.si/ps5-digital-edition-825gb-izdelek-5000009155/",
+    "code": "5000009155",
+    "cart_group": "bb-5000009155",
+    "shop": "bigbang.si (SI)",
+    "api": "bigbang",
+    "auto_cart": true,
+    "priority": true,
+    "may_404": true,
+    "interval": 8,
+    "enabled": true
+  },
+  {
+    "name": "PS5 E-Chassis + DualSense – Big Bang",
+    "url": "https://www.bigbang.si/ps5-e-chassis-dualsense-izdelek-5000085334/",
+    "code": "5000085334",
+    "cart_group": "bb-5000085334",
+    "shop": "bigbang.si (SI)",
+    "api": "bigbang",
+    "auto_cart": true,
+    "priority": true,
+    "may_404": true,
+    "interval": 8,
+    "enabled": true
+  }
+]
