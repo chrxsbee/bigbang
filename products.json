@@ -1,0 +1,62 @@
+{
+  "5000009155": {
+    "name": "Igralna konzola PlayStation PS5 Digital E Chassis, 825 GB",
+    "code": "5000009155",
+    "id": "2530422",
+    "shopping_cart_code": "2530422_0_0_2204237676",
+    "url": "https://www.bigbang.si/ps5-digital-edition-825gb-izdelek-5000009155/",
+    "ean": "711719020844",
+    "updated": "2026-12-03 22:50",
+    "note": "gelistet, aktuell nicht verfügbar (status 7, Bestand 0, 599,99 €)"
+  },
+  "5000085334": {
+    "name": "PS5 E-Chassis + DualSense",
+    "code": "5000085334",
+    "id": null,
+    "url": "https://www.bigbang.si/ps5-e-chassis-dualsense-izdelek-5000085334/",
+    "updated": "2026-12-03 22:50",
+    "note": "Seite offline (404), nicht in der Schnittstelle – ID trägt der Monitor automatisch nach, sobald das Produkt online geht"
+  },
+  "5000163223": {
+    "name": "Pametni telefon SAMSUNG Galaxy S26, 256 GB, črn (Vergleichsprodukt, auf Lager)",
+    "code": "5000163223",
+    "id": "2701827",
+    "shopping_cart_code": "2701827_0_0_2206420173",
+    "url": "https://www.bigbang.si/galaxy-s26-256gb-black-s942-izdelek-5000163223/",
+    "ean": "8806097827467",
+    "updated": "2026-12-03 22:50",
+    "note": "Vergleich: id = interne Produkt-ID, shopping_cart_code = <id>_0_0_<Preis-/Versionsnummer>"
+  },
+  "5000117126": {
+    "id": "2657057",
+    "code": "5000117126",
+    "shopping_cart_code": "2657057_0_0_2206051731",
+    "name": "Slušalke JBL Tune 520BT 2 črne EU",
+    "url": "https://www.bigbang.si/tune-520bt2-crne-izdelek-5000117126/",
+    "updated": "2026-12-04 00:03"
+  },
+  "5000007381": {
+    "id": "2528749",
+    "code": "5000007381",
+    "shopping_cart_code": "2528749_0_0_2224061484",
+    "name": "Večnamenski prirezovalnik PHILIPS MG9557/15 All-in-one serije 9000",
+    "url": "https://www.bigbang.si/philips-mg9557-15-vecnamenski-prirezovalnik-all-in-izdelek-5000007381/",
+    "updated": "2026-12-04 00:40"
+  },
+  "5000601085": {
+    "id": "3078691",
+    "code": "5000601085",
+    "shopping_cart_code": "3078691_0_0_2241140037",
+    "name": "Igralna konzola PlayStation 5 E Chassis, 1 TB + igra Marvels Wolverine",
+    "url": "https://www.bigbang.si/ps5-konzola-e-chassis-1tb-marvels-wolverine-izdelek-5000601085/",
+    "updated": "2026-12-06 14:16"
+  },
+  "5000601045": {
+    "id": "3078647",
+    "code": "5000601045",
+    "shopping_cart_code": "3078647_0_0_2237981598",
+    "name": "PlayStation 5 E Chassis v kompletu z igrama Astro Bot in Gran Turismo 7",
+    "url": "https://www.bigbang.si/ps5-slim-e-astro-gt7-izdelek-5000601045/",
+    "updated": "2026-12-05 17:30"
+  }
+}

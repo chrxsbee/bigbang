@@ -1,0 +1,68 @@
+[
+  {
+    "name": "PS5 Digital + 2 DualSense – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A200225263-playstation-5-digital-2-mandos-dualsense/",
+    "code": "A200225263",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": true
+  },
+  {
+    "name": "PS5 Digital – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A200069099-consola-playstation-5-digital/",
+    "code": "A200069099",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": true
+  },
+  {
+    "name": "PS5 + 2 DualSense – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A200225262-playstation-5-2-mandos-dualsense/",
+    "code": "A200225262",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": true
+  },
+  {
+    "name": "PS5 Pro – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A200071568-consola-playstation-5-pro/",
+    "code": "A200071568",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": true
+  },
+  {
+    "name": "PS5 Chasis E 1TB – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A200069098-consola-playstation-5-chasis-e-1tb/",
+    "code": "A200069098",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": true
+  },
+  {
+    "name": "TEST DualSense (lieferbar) – El Corte Inglés",
+    "url": "https://www.elcorteingles.es/videojuegos/A37236658-mando-inalambrico-dualsense-para-playstation-5-/",
+    "code": "A37236658",
+    "shop": "elcorteingles.es (ES)",
+    "api": "eci",
+    "fetch": "browser",
+    "llm": false,
+    "priority": true,
+    "enabled": false
+  }
+]

@@ -3,4 +3,4 @@ cd "$(dirname "$0")"
 [ -d .venv ] || python3 -m venv .venv
 . .venv/bin/activate
 pip install -q -r requirements.txt
-exec python3 monitor.py --notify-start
+exec python3 monitor.py --notify-start "$@"

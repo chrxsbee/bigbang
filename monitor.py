@@ -16,7 +16,7 @@ import re
 import sys
 import time
 import html as htmllib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -37,6 +37,14 @@ BASE = Path(__file__).parent
 SITES_FILE = BASE / "sites.json"
 STATE_FILE = BASE / "state.json"
 LOG_FILE = BASE / "monitor.log"
+PROFILE_SUFFIX = ""
+SITES_FILES = []
+if "--sites" in sys.argv:   # priv.huncho: Shop-Monitor(e) parallel zum Big-Bang-Bot; mehrere Dateien mit Komma = All-in
+    SITES_FILES = [BASE / f for f in sys.argv[sys.argv.index("--sites") + 1].split(",") if f.strip()]
+    SITES_FILE = SITES_FILES[0]
+    _tag = sys.argv[sys.argv.index("--tag") + 1] if "--tag" in sys.argv else SITES_FILE.stem
+    STATE_FILE = BASE / f"state-{_tag}.json"
+    PROFILE_SUFFIX = "-" + _tag
 
 OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324")
@@ -169,7 +177,7 @@ def _get_browser(headless=False):
         log("  Browser: playwright (ohne patchright – Cloudflare kann blocken)")
     if _pw is None:
         _pw = sync_playwright().start()
-    profile = str(BASE / ("browser-profile-headless" if headless else "browser-profile"))
+    profile = str(BASE / (("browser-profile-headless" if headless else "browser-profile") + PROFILE_SUFFIX))
     kwargs = dict(headless=headless, no_viewport=not headless, locale="sk-SK")
     if headless:
         kwargs["viewport"] = {"width": 1366, "height": 900}
@@ -188,9 +196,18 @@ def _is_challenge(html_src):
                                   "challenge-platform", "turnstile"))
 
 
+_last_page = [None]
+
+
+def _bg_notify(**kw):   # Discord im Hintergrund – blockiert den Checkout nicht
+    threading.Thread(target=discord, kwargs=kw, daemon=True).start()
+
+
 def fetch_browser(url, wait_ms=4000, headless=False, solve_challenge=False, wait_for=None):
     ctx = _get_browser(headless)
-    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    busy = getattr(sys.modules.get("shopcheckout"), "BUSY", set())
+    page = next((p for p in ctx.pages if p not in busy and not p.is_closed()), None) or ctx.new_page()
+    _last_page[0] = page
     resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
     if wait_for:
         try:
@@ -229,7 +246,46 @@ def fetch_browser(url, wait_ms=4000, headless=False, solve_challenge=False, wait
     return status, html_src
 
 
+_inpage = {}
+
+
+def fetch_inpage(url, site):
+    """Holt die Produktseite per fetch() aus einem offenen Tab des Shops (gleiche Sitzung wie ein normaler Besuch).
+    Lädt nur den Quelltext – keine Bilder/Skripte – und ist darum viel leichter als ein kompletter Seitenaufruf."""
+    ctx = _get_browser(site.get("headless", False))
+    origin = "/".join(url.split("/")[:3]) + "/"
+    page = _inpage.get(origin)
+    if page is None or page.is_closed():
+        page = ctx.new_page()
+        page.goto(origin, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(2500)
+        _inpage[origin] = page
+    r = page.evaluate(r"""async (u) => {
+        try { const r = await fetch(u, {credentials: 'include', cache: 'no-store'});
+              const t = await r.text();
+              if (t.length < 60000) return {st: r.status, t: t};   // kurze Seite (Fehler/Bot-Prüfung) komplett
+              // große Produktseite: nur das Nötige zurückgeben (JSON-LD + Kaufbereich-Marker) statt ~1 MB
+              const ld = (t.match(/<script[^>]*application\/ld\+json[^>]*>[\s\S]*?<\/script>/gi) || []).join('\n');
+              const marks = ['offer-unavailable', 'offer-available', 'add-to-cart-button', 'chwilowo niedostępny', 'ODBIERZ W SKLEPIE']
+                  .filter(m => t.includes(m)).map(m => '<i class="' + m + '"></i>').join('');
+              // El Corte Inglés: Produktstatus + Beschriftung des Haupt-Warenkorb-Buttons
+              const eci = [(t.match(/"_status"\s*:\s*"[A-Z_]+"/) || [''])[0],
+                           (t.match(/aria-label="[^"]*"\s+id="add_to_cart_main_button"/) || [''])[0]].join(' ');
+              return {st: r.status, t: '<html><head>' + ld + '</head><body>' + marks + '<pre>' + eci + '</pre></body></html>' + ' '.repeat(600)}; }
+        catch (e) { return {st: 0, t: String(e)}; } }""", url)
+    st, body = int(r.get("st") or 0), r.get("t") or ""
+    if st in (0, 403, 429) or _is_challenge(body):
+        _inpage.pop(origin, None)   # nächste Runde: Startseite neu laden (z.B. nach Bot-Prüfung)
+        try:
+            page.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return st, body
+
+
 def fetch(url, site=None):
+    if site and site.get("api") in ("mediaexpert", "eci"):
+        return fetch_inpage(url, site)
     if site and site.get("fetch") == "browser":
         return fetch_browser(url, site.get("wait_ms", 4000), site.get("headless", False),
                              site.get("solve_challenge", False), site.get("wait_for"))
@@ -360,7 +416,7 @@ def llm_check(url, text):
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {OPENROUTER_KEY}",
                      "Content-Type": "application/json",
-                     "HTTP-Referer": "https://beckercorp.de",
+                     "HTTP-Referer": "https://github.com/chrxsbee/bigbang",
                      "X-Title": "PS5 Restock Monitor"},
             json={"model": OPENROUTER_MODEL,
                   "messages": [{"role": "user", "content": prompt}],
@@ -384,7 +440,7 @@ def discord(content=None, embed=None):
     if not DISCORD_WEBHOOK:
         log("  Kein DISCORD_WEBHOOK gesetzt")
         return
-    payload = {"username": os.getenv("BOT_NAME", "PS5 Monitor")}
+    payload = {"username": os.getenv("BOT_NAME", "priv.huncho")}
     if content:
         payload["content"] = content
     if embed:
@@ -398,24 +454,27 @@ def discord(content=None, embed=None):
 
 
 def alert_in_stock(site, price, reason, repeat=False):
-    title = ("🔁 Immer noch verfügbar" if repeat else "🟢 RESTOCK") + f": {site['name']}"
     embed = {
-        "title": title,
+        "author": {"name": "priv.huncho"},
+        "title": ("Still in Stock" if repeat else "Restock Detected 🟢"),
         "url": site["url"],
         "color": 0x2ECC71,
         "fields": [
-            {"name": "Shop", "value": site.get("shop", site["url"].split("/")[2]), "inline": True},
-            {"name": "Preis", "value": str(price) if price else "–", "inline": True},
-            {"name": "Erkennung", "value": str(reason)[:200], "inline": False},
+            {"name": "Site", "value": site.get("shop", site["url"].split("/")[2]), "inline": True},
+            {"name": "Product", "value": site["name"], "inline": True},
+            {"name": "Price", "value": f"{price} {site.get('currency', '€')}" if price else "–", "inline": True},
+            {"name": "Info", "value": str(reason)[:200], "inline": False},
         ],
-        "footer": {"text": datetime.now().strftime("%d.%m.%Y %H:%M:%S")},
+        "footer": {"text": "priv.huncho"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    discord(content=f"{MENTION} {site['url']}".strip() if not repeat else site["url"], embed=embed)
+    discord(content=(MENTION or None) if not repeat else None, embed=embed)
 
 
 def alert_out_of_stock(site):
-    discord(embed={"title": f"🔴 Wieder ausverkauft: {site['name']}", "url": site["url"],
-                   "color": 0xE74C3C, "footer": {"text": datetime.now().strftime("%d.%m.%Y %H:%M:%S")}})
+    discord(embed={"author": {"name": "priv.huncho"}, "title": "Out of Stock 🔴", "url": site["url"], "color": 0xE74C3C,
+                   "fields": [{"name": "Product", "value": site["name"], "inline": True}],
+                   "footer": {"text": "priv.huncho"}, "timestamp": datetime.now(timezone.utc).isoformat()})
 
 
 # ---------------------------------------------------------------- Check
@@ -437,6 +496,19 @@ def bigbang_lookup(code):
         raise RuntimeError(f"HTTP {r.status_code}")
     items = (r.json().get("data") or {}).get("items") or []
     return next((i for i in items if str(i.get("code")) == str(code)), None)
+
+
+def bigbang_lookup_id(pid):
+    """Big-Bang-Produkt über die interne Produkt-ID suchen."""
+    kwargs = dict(headers={**HEADERS, "Content-Type": "application/json", "Accept": "application/json",
+                           "Origin": "https://www.bigbang.si", "Referer": "https://www.bigbang.si/"},
+                  json={"id": [str(pid)], "only_available": False, "limit": 5, "response_fields": BIGBANG_FIELDS},
+                  timeout=20)
+    if IMPERSONATE:
+        kwargs["impersonate"] = "chrome"
+    r = http.post(BIGBANG_API, **kwargs)
+    items = (r.json().get("data") or {}).get("items") or []
+    return next((i for i in items if str(i.get("id")) == str(pid)), None)
 
 
 def _apply_result(site, st, in_stock, price, reason):
@@ -471,6 +543,12 @@ def _apply_result(site, st, in_stock, price, reason):
         if site.get("auto_cart"):
             import autocart
             autocart.trigger(site)   # zuerst carten, dann Alert
+        if site.get("api") == "hifi" and str(site.get("checkout", "0")) in ("dry", "1"):
+            try:
+                import shopcheckout
+                shopcheckout.trigger(site, _last_page[0], lambda: _get_browser(site.get("headless", False)), log, _bg_notify)
+            except Exception as e:  # noqa: BLE001
+                log(f"  ❌ Checkout-Fehler {site['name']}: {e}")
         alert_in_stock(site, price, reason)
         st["last_alert"] = now
     elif in_stock and REALERT_MIN and now - st["last_alert"] > REALERT_MIN * 60:
@@ -481,6 +559,129 @@ def _apply_result(site, st, in_stock, price, reason):
     st["in_stock"] = in_stock
     st["price"] = price
     st["reason"] = reason
+
+
+HIFI_NO_BUTTONS = ("atp_button_nostock", "atp_button_nostock_perm", "atp_button_soon_available",
+                   "atp_button_freeproduct", "atp_button_promotional")
+HIFI_SHOP_ONLY = ("atp_message_offline_sale", "atp_message_limited_stock_shops")
+
+
+def hifi_parse(page_html, site):
+    """hifi.lu (Next.js + SAP Commerce): Bestand steht im Seitenquelltext als ATP-Block
+    {addToCartMessage: atp_button_*, stockMessage: atp_message_*, canBeSold} direkt beim Produktcode.
+    Rückgabe (in_stock, price, reason) – in_stock None, wenn der Block fehlt (Seitenumbau)."""
+    t = page_html.replace('\\"', '"').replace('\\u0026', '&')
+    m = re.search(r"/p/([A-Za-z0-9]+)", site["url"])
+    code = str(site.get("code") or (m.group(1) if m else ""))
+    price = None
+    pm = re.search(r'"offers":\{[^{}]*?"price":([\d.]+)', t) or re.search(r'"value":([\d.]+)\}', t)
+    if pm:
+        price = f"{float(pm.group(1)):.2f}"
+    atp = None
+    # 1) Echtzeit-Info (initialRealtimeInfo): "atp":{...} gefolgt vom Produktcode
+    for am in re.finditer(r'"atp":(\{[^{}]*\})', t):
+        nxt = t[am.end():am.end() + 700]
+        prev = t[max(0, am.start() - 700):am.start()]
+        if f'"code":"{code}"' in nxt or f'"code":"{code}"' in prev:
+            atp = am.group(1)
+            break
+    if atp is None:
+        txt = visible_text(page_html)
+        if "derzeit nicht verfügbar" in txt or "nicht mehr erhältlich" in txt:
+            return False, price, "hifi: Text 'nicht verfügbar' (ATP-Block fehlt)"
+        return None, price, "hifi: ATP-Block nicht gefunden"
+    btn = (re.search(r'"addToCartMessage":"(?:atp\.)?([^"]+)"', atp) or [None, ""])[1]
+    msg = (re.search(r'"stockMessage":"(?:atp\.)?([^"]+)"', atp) or [None, ""])[1]
+    sold = '"canBeSold":false' not in atp
+    in_stock = bool(btn) and sold and btn not in HIFI_NO_BUTTONS and msg not in HIFI_SHOP_ONLY
+    # Echter Lagerstatus am Produkt: "states":["inStock"] / ["outOfStock"] / ["tempNoStock",...].
+    # Zuordnung: das Lager-states-Array, das am nächsten HINTER einem "code":"<code>" steht (eingeloggt liegen
+    # mehr Daten dazwischen, deshalb kein festes Fenster).
+    states = None
+    cand = [m_ for m_ in re.finditer(r'"states":(\[[^\]]*\])', t) if re.search(r"[Ss]tock|[Oo]rder", m_.group(1))]
+    codes_at = [m_.end() for m_ in re.finditer(re.escape(f'"code":"{code}"'), t)]
+    best = None
+    for m_ in cand:
+        before = [c for c in codes_at if c < m_.start()]
+        if before:
+            d = m_.start() - before[-1]
+            if best is None or d < best[0]:
+                best = (d, m_)
+    if best is None and len(cand) == 1:
+        best = (0, cand[0])
+    if best is not None:
+        states = re.findall(r'"(\w+)"', best[1].group(1))
+    reason = f"hifi-atp: button={btn or '–'} stock={msg or '–'} canBeSold={sold}"
+    if states is not None:
+        reason += f" states={','.join(states)}"
+        low = {x.lower() for x in states}
+        if low & {"outofstock", "tempnostock", "nostock", "nostocktemp", "nostockperm"}:
+            in_stock = False
+        elif low & {"instock", "lowstock", "limitedstock", "preorder", "onorder"}:
+            in_stock = in_stock or bool(sold)
+    else:
+        # ohne states: nur eindeutige Lager-Texte zählen – 'Vorbestellung' allein ist KEIN Bestand
+        reason += " states=nicht gefunden"
+        clear = msg.startswith("atp_message_stock") or msg in ("atp_message_in_stock", "atp_message_limited_stock",
+                                                                 "atp_message_express", "atp_message_7days",
+                                                                 "atp_message_pickup", "atp_message_click_collect")
+        in_stock = in_stock and clear
+        try:   # Seite einmal ablegen, um den Aufbau zu prüfen
+            dbg = BASE / "cart-debug"
+            dbg.mkdir(exist_ok=True)
+            f = dbg / f"hifi-nostates-{code}.html"
+            if not f.exists():
+                f.write_text(page_html, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    if msg in HIFI_SHOP_ONLY:
+        reason += " (nur im Laden)"
+    return in_stock, price, reason
+
+
+ME_BUYABLE = ("InStock", "PreOrder", "LimitedAvailability", "OnlineOnly", "BackOrder")
+
+
+def mediaexpert_parse(page_html, site):
+    """mediaexpert.pl: Die Produktseite kommt fertig vom Server.
+    Lieferbar → JSON-LD "availability": InStock + Kaufbereich 'offer-available' mit Button 'DO KOSZYKA'.
+    Nur im Laden → "availability": InStoreOnly ('ODBIERZ W SKLEPIE'). Nicht lieferbar → kein availability-Feld,
+    Kaufbereich 'offer-unavailable' ('Produkt chwilowo niedostępny' + 'POWIADOM')."""
+    av = (re.search(r'"availability"\s*:\s*"https?://schema\.org/(\w+)"', page_html) or [None, ""])[1]
+    pm = re.search(r'"@type"\s*:\s*"Offer"[\s\S]{0,600}?"price"\s*:\s*"?([\d.]+)', page_html)
+    price = f"{float(pm.group(1)):.2f}" if pm else None
+    unavail = "offer-unavailable" in page_html
+    cart = "add-to-cart-button" in page_html or "offer-available" in page_html
+    if av in ME_BUYABLE or (cart and not unavail):
+        return True, price, f"mediaexpert-html: availability={av or '–'} Warenkorb-Button={'ja' if cart else 'nein'}"
+    if av == "InStoreOnly":
+        return False, price, "mediaexpert-html: availability=InStoreOnly (nur im Laden)"
+    if unavail or av:
+        return False, price, f"mediaexpert-html: availability={av or '–'} offer-unavailable={'ja' if unavail else 'nein'}"
+    return None, price, "mediaexpert-html: Kaufbereich nicht gefunden"
+
+
+ECI_BUY = ("ADD", "PRESALE", "PRE_SALE", "PREORDER", "PRE_ORDER", "RESERVE", "BOOKING")
+ECI_OUT = ("SOLD_OUT", "NOT_AVAILABLE", "UNAVAILABLE", "OUT_OF_STOCK", "COMING_SOON", "NOTIFY", "DISCONTINUED")
+
+
+def eci_parse(page_html, site):
+    """elcorteingles.es: Status steht im Quellcode als "_status" (Datenlayer) + JSON-LD availability.
+    Lieferbar: _status ADD, InStock, Button 'Añadir a la cesta'. Ausverkauft: SOLD_OUT, SoldOut, Button 'AGOTADO'."""
+    st = (re.search(r'"_status"\s*:\s*"([A-Z_]+)"', page_html) or [None, ""])[1]
+    av = (re.search(r'"availability"\s*:\s*"https?://schema\.org/(\w+)"', page_html) or [None, ""])[1]
+    btn = (re.search(r'aria-label="([^"]*)"\s+id="add_to_cart_main_button"', page_html) or [None, ""])[1]
+    pm = re.search(r'"@type"\s*:\s*"Offer"[\s\S]{0,400}?"price"\s*:\s*"?([\d.]+)', page_html)
+    price = f"{float(pm.group(1)):.2f}" if pm else None
+    label = btn.split(" ", 1)[0].upper() if btn else "–"
+    reason = f"eci-html: status={st or '–'} availability={av or '–'} button={label}"
+    if st in ECI_BUY or (not st and av in ("InStock", "PreOrder", "LimitedAvailability")):
+        return True, price, reason
+    if st in ECI_OUT or av in ("SoldOut", "OutOfStock", "Discontinued") or btn.upper().startswith("AGOTADO"):
+        return False, price, reason
+    if st:   # unbekannter Status → nach JSON-LD entscheiden, im Log sichtbar
+        return av in ("InStock", "PreOrder", "LimitedAvailability"), price, reason + " (unbekannter Status)"
+    return None, price, "eci-html: Status nicht gefunden"
 
 
 def check_site(site, state):
@@ -499,6 +700,11 @@ def check_site(site, state):
                 reason = f"bigbang-api: avail={item.get('is_available')} qty={item.get('available_qty')} status={item.get('status')}"
                 if item.get("shopping_cart_code"):
                     site["shopping_cart_code"] = item["shopping_cart_code"]
+                try:   # Produkt-ID/Link für Quicktask in products.json aktuell halten
+                    import autocart
+                    autocart.remember_product(item, site["url"], site["name"])
+                except Exception:  # noqa: BLE001
+                    pass
             _apply_result(site, st, in_stock, price, reason)
             return
         except Exception as e:  # noqa: BLE001
@@ -521,6 +727,13 @@ def check_site(site, state):
         return
     st["fails"] = 0
     st["last_ok"] = time.time()
+
+    if site.get("api") in ("hifi", "mediaexpert", "eci"):
+        in_stock, price, reason = {"hifi": hifi_parse, "mediaexpert": mediaexpert_parse, "eci": eci_parse}[site["api"]](page_html, site)
+        if in_stock is not None:
+            _apply_result(site, st, in_stock, price, reason)
+            return
+        log(f"  {site['name']}: {reason} – nehme allgemeine Erkennung")
 
     text = visible_text(page_html)
     in_stock, price, reason = heuristic(page_html, text, site)
@@ -633,7 +846,35 @@ def discover_links(listing):
 def main():
     once = "--once" in sys.argv
     discover_only = "--discover" in sys.argv
-    raw = load_json(SITES_FILE, [])
+    if "--tasks" in sys.argv:   # priv.huncho: Tasks aus CSV statt sites.json
+        import tasks as _tasks
+        tfile = sys.argv[sys.argv.index("--tasks") + 1]
+        raw, terr = _tasks.load(tfile)
+        for e in terr:
+            log(f"  ⚠️ Task-Datei: {e}")
+        for s_ in raw:
+            if not s_.get("code") and s_.get("bb_id"):
+                try:
+                    it = bigbang_lookup_id(s_["bb_id"])
+                    if it:
+                        s_["code"] = str(it["code"])
+                        s_["url"] = "https://www.bigbang.si" + it.get("url_without_domain", "/")
+                        log(f"  Task {s_['name']}: Produkt-ID {s_['bb_id']} → Artikelnummer {s_['code']}")
+                    else:
+                        log(f"  ⚠️ Task {s_['name']}: Produkt-ID {s_['bb_id']} nicht gefunden – Task übersprungen")
+                except Exception as e:  # noqa: BLE001
+                    log(f"  ⚠️ Task {s_['name']}: ID-Abfrage fehlgeschlagen ({e})")
+        raw = [s_ for s_ in raw if s_.get("code")]
+        acc = _tasks.account(raw)
+        if acc:   # Login aus der Task-Datei hat Vorrang vor .env
+            os.environ["BB_EMAIL"], os.environ["BB_PASSWORD"] = acc["email"], acc["password"]
+            log(f"  🔑 Login aus Task-Datei: {acc['email']}")
+        log(f"  📄 Task-Datei {Path(tfile).name}: {len(raw)} Tasks – " +
+            ", ".join(f"{s_['name']} [{ {'0': 'AUS', 'dry': 'DRY', '1': 'AN'}[s_['mode']] }]" for s_ in raw))
+    elif len(SITES_FILES) > 1:
+        raw = [x for f in SITES_FILES for x in load_json(f, [])]
+    else:
+        raw = load_json(SITES_FILE, [])
     listings = [s for s in raw if s.get("type") == "listing" and s.get("enabled", True)]
     products = [s for s in raw if s.get("type") != "listing" and s.get("enabled", True)]
     known_urls = {s["url"] for s in raw if s.get("type") != "listing"}  # auch deaktivierte nicht neu anlegen
@@ -699,6 +940,18 @@ def main():
         autocart.SHOPS = {("bigbang" if "bigbang.si" in s["url"] else "mimovrste") for s in products if s.get("auto_cart")} or autocart.SHOPS
         autocart.test_flow(sys.argv[sys.argv.index("--cart-test") + 1], real_discord=discord)
         return
+    if "--hook-test" in sys.argv:   # Beispiel-Webhooks an Discord schicken (ohne @everyone)
+        import autocart as ac
+        discord(content="🧪 Webhook-Test", embed=ac.hook("Checkout Ready 🛒", ac.BLUE, "PS5 Digital E-Chassis 825GB (TEST)", fields=[
+            ("Mode", "Manuell", True), ("Payment", "Po predračunu (TRR) ✓", True), ("Shipping", "Pošta", True),
+            ("Speed", "2.8s", True), ("Next", "Im Cart-Fenster am Mac 'Oddaj naročilo' klicken", False)]))
+        discord(embed=ac.hook("Successful Checkout! 🎉", ac.GREEN, "PS5 Digital E-Chassis 825GB (TEST)", fields=[
+            ("Total", "603.99 €", True), ("Payment", "Po predračunu (TRR)", True), ("Order", "||0000000||", True),
+            ("Mode", "Auto", True), ("Info", "Zahlungsdaten kommen per Mail – Frist 8 Tage", False)]))
+        discord(embed=ac.hook("Checkout Failed", ac.RED_C, "PS5 Digital E-Chassis 825GB (TEST)", fields=[
+            ("Grund", "Big Bang lehnt ab: error_out_of_stock", False), ("Next", "Schnell manuell carten", False)]))
+        print("3 Test-Webhooks gesendet")
+        return
     if "--cart-check" in sys.argv:
         import autocart
         autocart.check_flow()
@@ -706,13 +959,38 @@ def main():
     if any(s.get("auto_cart") for s in products):
         import autocart
         autocart.SHOPS = {("bigbang" if "bigbang.si" in s["url"] else "mimovrste") for s in products if s.get("auto_cart")}
+        if "--tasks" in sys.argv:
+            bb_tasks = [s_ for s_ in products if s_.get("api") == "bigbang"]
+            autocart.TASK_TABS = [(s_["name"], s_["url"]) for s_ in bb_tasks]
+            autocart.TASK_SITES = {str(s_["code"]): s_ for s_ in bb_tasks}
+            autocart.DEFAULT_SITE = bb_tasks[0] if bb_tasks else {}
+            autocart.TASK_FILE = sys.argv[sys.argv.index("--tasks") + 1]
+            autocart.BB_EMAIL = os.getenv("BB_EMAIL", autocart.BB_EMAIL)
+            autocart.BB_PASSWORD = os.getenv("BB_PASSWORD", autocart.BB_PASSWORD)
+            autocart.PROFILE = autocart._profile_dir(autocart.BB_EMAIL)   # eigenes Browser-Profil pro Account
+            log(f"  🗂️ Browser-Profil: {autocart.PROFILE.name}")
+        if "bigbang" in autocart.SHOPS:
+            import menu
+            menu.startup_menu(autocart, [s for s in products if s.get("api") == "bigbang" and s.get("code")])
         autocart.start(log, discord, headless=os.getenv("CART_HEADLESS", "0") == "1")
         autocart.wait_until_logged_in()   # Enter im Terminal, sobald du im Cart-Fenster eingeloggt bist
     state = load_json(STATE_FILE, {})
+    # Auto-Cart-Produkte: Bestand vom letzten Lauf vergessen → ist beim Start schon etwas auf Lager, wird sofort gecartet
+    for s_ in products:
+        if s_.get("auto_cart") or str(s_.get("checkout", "0")) in ("dry", "1"):   # Bot-Tasks: beim Start neu bewerten
+            for k in (s_["url"], s_.get("code")):
+                if k in state:
+                    state[k]["in_stock"] = None
     log(f"Start: {len(products)} Seiten + {len(listings)} Listings, Intervall {INTERVAL}s±{JITTER}, "
         f"LLM={LLM_MODE} ({OPENROUTER_MODEL}), HTTP={'curl_cffi' if IMPERSONATE else 'requests'}")
     if "--notify-start" in sys.argv:
-        discord(content=f"🟢 PS5 Monitor gestartet – {len(products)} Seiten + {len(listings)} Listings, alle {INTERVAL}s")
+        extra = ""
+        if "autocart" in sys.modules:
+            ac = sys.modules["autocart"]
+            if "bigbang" in ac.SHOPS:
+                extra = (" | Auto-Bestellen: " + {"0": "AUS", "dry": "DRY (Test)", "1": "AN"}.get(ac.BB_AUTO_SUBMIT, ac.BB_AUTO_SUBMIT)
+                         + (f" für {', '.join(sorted(ac.BB_AUTO_SUBMIT_PRODUCTS))}" if ac.BB_AUTO_SUBMIT != "0" else ""))
+        discord(content=f"🟢 {os.getenv('BOT_NAME', 'PS5 Monitor')} gestartet – {len(products)} Seiten + {len(listings)} Listings, alle {INTERVAL}s{extra}")
 
     from concurrent.futures import ThreadPoolExecutor
     browser_q = []  # Listings, die den Browser brauchen, laufen im Browser-Thread mit
@@ -733,12 +1011,20 @@ def main():
     # Browser-Thread: Browser-Produkte + Browser-Listings, alles in EINEM Thread (Playwright-Regel)
     def _browser_loop():
         first = True
+        if any(s.get("api") == "hifi" and str(s.get("checkout", "0")) in ("dry", "1") for s in products) \
+                and os.getenv("SHOP_WARMUP", "1") != "0":
+            try:
+                import shopcheckout
+                shopcheckout.startup(products, lambda: _get_browser(False), log, _bg_notify)
+            except Exception as e:  # noqa: BLE001
+                log(f"  🔥 Warm-up-Fehler: {e}")
         while True:
             t0 = time.time()
             for listing in [l for l in listings if l.get("fetch") == "browser"]:
                 run_listing(listing, first)
             with lock:
                 bsites = [s for s in products if s.get("fetch") == "browser"]
+            bsites.sort(key=lambda s: str(s.get("checkout", "0")) not in ("dry", "1"))   # Bot-Tasks zuerst prüfen
             for site in bsites:
                 if _due(site, state):
                     _safe_check(site, state)
@@ -747,7 +1033,8 @@ def main():
                 log(f"Browser-Runde fertig in {time.time() - t0:.0f}s")
             if once:
                 return
-            time.sleep(max(5, INTERVAL + random.uniform(-JITTER, JITTER)))
+            iv = _live_interval()
+            time.sleep(max(5, iv + random.uniform(-min(JITTER, iv // 4), min(JITTER, iv // 4))))
 
     bt = None
     if any(s.get("fetch") == "browser" for s in products + listings):
@@ -778,7 +1065,7 @@ def main():
         channel = os.getenv("DISCORD_CHANNEL_ID", "").strip()
         last_id = None
         if bot_token and channel:
-            log("  ⚡ Quicktask über Discord aktiv: im Channel  !cart <link>  schreiben")
+            log("  ⚡ Discord aktiv:  !cart <link|artikelnr|id>  = carten   |   !checkout <link|artikelnr|id>  = carten + bestellen (nur bei AN)")
         while True:
             try:
                 if qfile.exists():
@@ -786,9 +1073,21 @@ def main():
                     qfile.unlink()
                     for l in lines:
                         import autocart
-                        ok, msg = autocart.quicktask(l, log)
+                        if l.lower().startswith("mode "):   # vom Dashboard: Auto-Bestellen umschalten
+                            v = {"aus": "0", "off": "0", "0": "0", "dry": "dry", "test": "dry", "an": "1", "on": "1", "1": "1"}.get(l.split()[1].lower())
+                            if v:
+                                autocart.BB_AUTO_SUBMIT = v
+                                log(f"  ⚙️ Auto-Bestellen jetzt: {dict(zip(['0', 'dry', '1'], ['AUS', 'DRY', 'AN']))[v]}")
+                            continue
+                        if l.lower().startswith("products"):
+                            autocart.BB_AUTO_SUBMIT_PRODUCTS = {c.strip() for c in l[8:].replace(" ", ",").split(",") if c.strip()}
+                            log(f"  ⚙️ Auto-Bestellen für: {', '.join(sorted(autocart.BB_AUTO_SUBMIT_PRODUCTS)) or 'keine Produkte'}")
+                            continue
+                        co = l.lower().startswith("checkout ")
+                        arg = l[9:] if co else l
+                        ok, msg = autocart.quicktask(arg, log, checkout=co)
                         if ok is not None:
-                            discord(content=f"⚡ Quicktask {'gestartet' if ok else 'abgelehnt'}: {l} ({msg})")
+                            discord(content=f"{'🧾 Checkout' if co else '⚡ Quicktask'} {'gestartet' if ok else 'abgelehnt'}: {arg.strip()} ({msg})")
                 if bot_token and channel:
                     r = http.get(f"https://discord.com/api/v10/channels/{channel}/messages?limit=5",
                                  headers={"Authorization": f"Bot {bot_token}"}, timeout=10)
@@ -803,14 +1102,18 @@ def main():
                             content = (msg.get("content") or "").strip()
                             allowed = [u.strip().lower() for u in os.getenv("DISCORD_ALLOWED_USERS", "").split(",") if u.strip()]
                             author = (msg.get("author") or {}).get("username", "").lower()
-                            if content.lower().startswith("!cart ") and allowed and author not in allowed:
-                                discord(content=f"⛔ !cart von {author} ignoriert (nicht in DISCORD_ALLOWED_USERS)")
+                            low = content.lower()
+                            cmd = "!checkout" if low.startswith("!checkout ") else ("!cart" if low.startswith("!cart ") else None)
+                            if cmd and allowed and author not in allowed:
+                                discord(content=f"⛔ {cmd} von {author} ignoriert (nicht in DISCORD_ALLOWED_USERS)")
                                 continue
-                            if content.lower().startswith("!cart "):
+                            if cmd:
                                 import autocart
-                                ok, res = autocart.quicktask(content[6:], log)
+                                arg = content[len(cmd) + 1:]
+                                ok, res = autocart.quicktask(arg, log, checkout=(cmd == "!checkout"))
                                 if ok is not None:
-                                    discord(content=f"⚡ Quicktask {'gestartet' if ok else 'abgelehnt'} von {msg['author']['username']}: {content[6:].strip()} ({res})")
+                                    label = "🧾 Checkout" if cmd == "!checkout" else "⚡ Quicktask"
+                                    discord(content=f"{label} {'gestartet' if ok else 'abgelehnt'} von {msg['author']['username']}: {arg.strip()} ({res})")
                     elif r.status_code in (401, 403):
                         log(f"  Discord-Quicktask: kein Zugriff (HTTP {r.status_code}) – Token/Channel/Rechte prüfen")
                         bot_token = ""
@@ -853,6 +1156,23 @@ def main():
 
 
 _domain_state = {}
+
+
+_last_iv = [None]
+
+
+def _live_interval():
+    """Delay zwischen Browser-Runden. Bei --sites live änderbar über .delay-<name> (priv.huncho schreibt die Datei)."""
+    iv = INTERVAL
+    if PROFILE_SUFFIX:
+        try:
+            iv = max(5, int(float((BASE / f".delay{PROFILE_SUFFIX}").read_text().strip())))
+        except Exception:  # noqa: BLE001
+            pass
+    if _last_iv[0] is not None and iv != _last_iv[0]:
+        log(f"  ⏱️ Monitor-Delay jetzt {iv}s")
+    _last_iv[0] = iv
+    return iv
 
 
 def _due(site, state):

@@ -10,7 +10,9 @@
     "priority": true,
     "may_404": true,
     "interval": 8,
-    "enabled": true
+    "enabled": true,
+    "max_total": 750,
+    "bb_id": "2530422"
   },
   {
     "name": "PS5 E-Chassis + DualSense – Big Bang",
@@ -23,6 +25,7 @@
     "priority": true,
     "may_404": true,
     "interval": 8,
-    "enabled": true
+    "enabled": true,
+    "max_total": 750
   }
 ]

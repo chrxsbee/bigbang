@@ -1,5 +1,5 @@
 #!/bin/bash
-# Quicktask: ./quick.sh <produktlink>  → laufender Monitor cartet den Link sofort im Cart-Fenster
+# Quicktask: ./quick.sh <produktlink | artikelnummer | produkt-id>  → laufender Monitor cartet den Link sofort im Cart-Fenster
 cd "$(dirname "$0")"
 if [ -z "$1" ]; then echo "Nutzung: ./quick.sh <produktlink>"; exit 1; fi
 echo "$1" >> quick.txt

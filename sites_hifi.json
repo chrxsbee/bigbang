@@ -1,0 +1,44 @@
+[
+  {
+    "name": "PS5 Slim 2025 Standard – hifi.lu",
+    "url": "https://www.hifi.lu/de/p/43001360-sony-konsole-ps5-slim-2025-standard-edition",
+    "code": "43001360",
+    "shop": "hifi.lu (LU)",
+    "api": "hifi",
+    "fetch": "browser",
+    "wait_ms": 1500,
+    "llm": false,
+    "priority": true,
+    "enabled": false
+  },
+  {
+    "name": "PS5 Pro 2025 2TB – hifi.lu",
+    "url": "https://www.hifi.lu/de/p/43001359-sony-konsole-ps5-pro-2025-2to",
+    "code": "43001359",
+    "shop": "hifi.lu (LU)",
+    "api": "hifi",
+    "fetch": "browser",
+    "wait_ms": 1500,
+    "llm": false,
+    "priority": true,
+    "enabled": false,
+    "max_orders": 99
+  },
+  {
+    "name": "TEST Switch OLED (PayPal) – hifi.lu",
+    "url": "https://www.hifi.lu/de/p/B1166895-switch-oled-konsole-weiss",
+    "code": "B1166895",
+    "shop": "hifi.lu (LU)",
+    "api": "hifi",
+    "fetch": "browser",
+    "wait_ms": 1500,
+    "llm": false,
+    "priority": true,
+    "enabled": true,
+    "checkout": "1",
+    "zahlung": "paypal",
+    "qty": 1,
+    "max_total": 400,
+    "max_orders": 99
+  }
+]
