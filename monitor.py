@@ -197,6 +197,7 @@ def _is_challenge(html_src):
 
 
 _last_page = [None]
+BACKEND = None   # backend.Pool, wenn mit --backend gestartet: Checkouts laufen headless im Hintergrund
 
 
 def _bg_notify(**kw):   # Discord im Hintergrund – blockiert den Checkout nicht
@@ -249,10 +250,15 @@ def fetch_browser(url, wait_ms=4000, headless=False, solve_challenge=False, wait
 _inpage = {}
 
 
+def _headless_default():
+    """Mit --backend läuft der Monitor ohne Fenster (Checkouts laufen sowieso im Hintergrund-Pool)."""
+    return BACKEND is not None or os.getenv("BB_HEADLESS", "1") == "0"
+
+
 def fetch_inpage(url, site):
     """Holt die Produktseite per fetch() aus einem offenen Tab des Shops (gleiche Sitzung wie ein normaler Besuch).
     Lädt nur den Quelltext – keine Bilder/Skripte – und ist darum viel leichter als ein kompletter Seitenaufruf."""
-    ctx = _get_browser(site.get("headless", False))
+    ctx = _get_browser(site.get("headless", _headless_default()))
     origin = "/".join(url.split("/")[:3]) + "/"
     page = _inpage.get(origin)
     if page is None or page.is_closed():
@@ -544,11 +550,14 @@ def _apply_result(site, st, in_stock, price, reason):
             import autocart
             autocart.trigger(site)   # zuerst carten, dann Alert
         if site.get("api") == "hifi" and str(site.get("checkout", "0")) in ("dry", "1"):
-            try:
-                import shopcheckout
-                shopcheckout.trigger(site, _last_page[0], lambda: _get_browser(site.get("headless", False)), log, _bg_notify)
-            except Exception as e:  # noqa: BLE001
-                log(f"  ❌ Checkout-Fehler {site['name']}: {e}")
+            if BACKEND is not None:   # Hintergrund-Pool: Monitor bleibt frei, Checkout läuft im Worker
+                BACKEND.submit(site)
+            else:
+                try:
+                    import shopcheckout
+                    shopcheckout.trigger(site, _last_page[0], lambda: _get_browser(site.get("headless", False)), log, _bg_notify)
+                except Exception as e:  # noqa: BLE001
+                    log(f"  ❌ Checkout-Fehler {site['name']}: {e}")
         alert_in_stock(site, price, reason)
         st["last_alert"] = now
     elif in_stock and REALERT_MIN and now - st["last_alert"] > REALERT_MIN * 60:
@@ -844,8 +853,16 @@ def discover_links(listing):
 
 
 def main():
+    global BACKEND
     once = "--once" in sys.argv
     discover_only = "--discover" in sys.argv
+    backend_on = "--backend" in sys.argv
+    if backend_on:
+        os.environ["BB_HEADLESS"] = "0" if "--show" in sys.argv else "1"
+        if "--workers" in sys.argv:
+            os.environ["BB_WORKERS"] = sys.argv[sys.argv.index("--workers") + 1]
+        if "--api-port" in sys.argv:
+            os.environ["BB_API_PORT"] = sys.argv[sys.argv.index("--api-port") + 1]
     if "--tasks" in sys.argv:   # priv.huncho: Tasks aus CSV statt sites.json
         import tasks as _tasks
         tfile = sys.argv[sys.argv.index("--tasks") + 1]
@@ -1011,11 +1028,11 @@ def main():
     # Browser-Thread: Browser-Produkte + Browser-Listings, alles in EINEM Thread (Playwright-Regel)
     def _browser_loop():
         first = True
-        if any(s.get("api") == "hifi" and str(s.get("checkout", "0")) in ("dry", "1") for s in products) \
+        if BACKEND is None and any(s.get("api") == "hifi" and str(s.get("checkout", "0")) in ("dry", "1") for s in products) \
                 and os.getenv("SHOP_WARMUP", "1") != "0":
             try:
                 import shopcheckout
-                shopcheckout.startup(products, lambda: _get_browser(False), log, _bg_notify)
+                shopcheckout.startup(products, lambda: _get_browser(_headless_default()), log, _bg_notify)
             except Exception as e:  # noqa: BLE001
                 log(f"  🔥 Warm-up-Fehler: {e}")
         while True:
@@ -1040,6 +1057,16 @@ def main():
     if any(s.get("fetch") == "browser" for s in products + listings):
         bt = threading.Thread(target=_browser_loop, daemon=True, name="browser")
         bt.start()
+
+    if backend_on:   # Checkouts headless im Worker-Pool, Monitor bleibt frei für die Überwachung
+        import backend as _backend
+        BACKEND = _backend.Pool(workers=_backend.WORKERS, headless=_backend.HEADLESS, log=log, notify=_bg_notify).start()
+        if "--no-api" not in sys.argv:
+            _backend.serve_api(BACKEND, _backend.API_PORT)
+        armed = [s for s in products if s.get("api") == "hifi" and str(s.get("checkout", "0")) in ("dry", "1")]
+        if armed and os.getenv("SHOP_WARMUP", "1") != "0":
+            log(f"  🔥 Warm-up für {len(armed)} Account(s) im Hintergrund")
+            BACKEND.warmup(armed)
 
     domain_threads = {}
 
@@ -1143,6 +1170,10 @@ def main():
                     t.join(timeout=600)
                 if bt:
                     bt.join(timeout=300)
+                if BACKEND is not None:   # eingereihte Checkouts noch abarbeiten
+                    while any(t.status in ("queued", "running") for t in BACKEND.tasks.values()):
+                        time.sleep(1)
+                    BACKEND.stop()
                 save_json(STATE_FILE, state)
                 break
             if time.time() - last_save > 30:

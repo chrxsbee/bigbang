@@ -24,7 +24,7 @@ from pathlib import Path
 BASE = Path(__file__).parent
 TASK_DIR = BASE / "tasks"
 PROFILES = BASE / "profiles.csv"
-HEADER = ["task", "produkt", "menge", "bestellungen", "modus", "precart", "limit", "zahlung", "versand", "profil", "email", "passwort",
+HEADER = ["task", "produkt", "menge", "bestellungen", "modus", "precart", "limit", "zahlung", "versand", "profil", "proxy", "login", "gast_email", "email", "passwort",
           "intervall", "aktiv", "gruppe"]
 PROFILE_HEADER = ["profil", "vorname", "nachname", "strasse", "plz", "ort", "land",
                   "liefer_vorname", "liefer_nachname", "liefer_strasse", "liefer_plz", "liefer_ort", "liefer_land", "telefon",
@@ -114,8 +114,11 @@ def load(path):
         if r.get("aktiv", "").lower() not in YES:
             continue
         prod = r.get("produkt", "")
+        hifi = "hifi.lu" in prod or bool(re.fullmatch(r"B\d{6,}", prod.strip()))
         m = re.search(r"izdelek-(\d+)", prod)
         code = m.group(1) if m else (prod if re.fullmatch(r"\d{10}", prod) else "")
+        if hifi:
+            code = re.search(r"(B\d{6,})", prod).group(1) if re.search(r"(B\d{6,})", prod) else prod.strip()
         bb_id = prod if (not code and re.fullmatch(r"\d{5,9}", prod)) else ""
         if not (code or bb_id):
             errors.append(f"Zeile {i} ({name}): Produkt '{prod}' nicht erkannt")
@@ -140,12 +143,16 @@ def load(path):
         email, pw = r.get("email", ""), r.get("passwort", "")
         if email:
             accounts.add(email.lower())
-        site = {"name": name, "url": prod if m else (f"https://www.bigbang.si/izdelek-{code}/" if code else "https://www.bigbang.si/"),
-                "code": code, "shop": "bigbang.si (SI)", "api": "bigbang", "auto_cart": True, "priority": True,
+        site = {"name": name, "url": prod if (m or hifi) else (f"https://www.bigbang.si/izdelek-{code}/" if code else "https://www.bigbang.si/"),
+                "code": code, "shop": "hifi.lu (LU)" if hifi else "bigbang.si (SI)", "api": "hifi" if hifi else "bigbang",
+                "auto_cart": True, "priority": True,
                 "may_404": True, "enabled": True, "interval": interval, "max_total": limit, "mode": mode,
                 "payment_id": PAYMENTS.get(r.get("zahlung", "predracun").lower(), "2"),
                 "shipping_id": SHIPPING.get(r.get("versand", "post").lower(), "9"),
-                "billing": profiles[prof_name], "profile": prof_name, "cart_group": f"task-{code or bb_id}",
+                "billing": profiles[prof_name], "profile": prof_name, "profil": prof_name,
+                "proxy": (r.get("proxy") or "").strip(), "cart_group": f"task-{code or bb_id}",
+                "login": (r.get("login") or "").strip().lower() not in ("0", "nein", "no", "false", "gast"),
+                "gast_email": (r.get("gast_email") or "").strip(),
                 "qty": qty, "max_orders": orders,
                 "precart": (r.get("precart") or "").strip().lower() in ("ja", "yes", "1", "x", "an", "true")}
         grp = (r.get("gruppe") or "").strip()
@@ -156,8 +163,9 @@ def load(path):
         if bb_id:
             site["bb_id"] = bb_id
         sites.append(site)
-    if len(accounts) > 1:   # ein Cart-Fenster = eine Big-Bang-Session = ein Konto
-        errors.append("Mehrere Konten in einer Datei – pro Lauf geht nur EIN Big-Bang-Konto (gleiche email in allen Zeilen)")
+    if len(accounts) > 1 and any(s.get("api") == "bigbang" for s in sites):
+        errors.append("Mehrere Konten in einer Datei – pro Lauf geht nur EIN Big-Bang-Konto (gleiche email in allen Zeilen). "
+                      "hifi.lu-Tasks dürfen dagegen verschiedene Konten haben (Spalte profil + proxy).")
         return [], errors
     return sites, errors
 
